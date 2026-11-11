@@ -16,7 +16,7 @@ import { SystemFrequency } from './SystemFrequency';
 import { Scheduler, type CoroutineContext } from './scheduler';
 import { AffineTransform, AffineTransformUtils } from './AffineTransform';
 import type { RootScopeEntity } from './RootScopeEntity.ts';
-import { DirtyFlag } from './DirtyFlag';
+import { DirtyFlag, isDirty } from './DirtyFlag';
 import { EntityScopeTransferEvent, ScopeNestingChangedEvent, type ScopeTransferOptions } from './ScopeEvents';
 import { PositionComponent } from '../components/Position';
 import { ScopeBoundaryComponent } from '../components/ScopeBoundary';
@@ -472,6 +472,31 @@ export class ScopeEntity extends Entity {
       const entity = this._root.getEntity(entityId);
       if (entity) {
         entity.markDirty(flags);
+        this._refreshProjections(entity, flags);
+      }
+    }
+  }
+
+  /**
+   * Re-indexes an entity in the projections interested in `flags` as soon as an operation dirties it.
+   * Dirty flags can be cleared (by network sync) before the next tick's projection scan would see them.
+   */
+  protected _refreshProjections(entity: Entity, flags: number): void {
+    const scope = entity.getNearestScope();
+    if (scope instanceof ScopeEntity && scope !== this) {
+      scope._refreshProjections(entity, flags);
+      return;
+    }
+    for (const { projection, global } of this._projections.values()) {
+      if (isDirty(flags, projection.interestedFlags) && this._shouldIndexEntity(projection.constructor as ProjectionClass, entity, global)) {
+        projection.updateEntity(entity);
+      }
+    }
+    if (this._root) {
+      for (const { projection, global } of this._root.getGlobalProjections()) {
+        if (global && isDirty(flags, projection.interestedFlags)) {
+          projection.updateEntity(entity);
+        }
       }
     }
   }
@@ -499,6 +524,7 @@ export class ScopeEntity extends Entity {
       const entity = entityLookup.get(entityId);
       if (entity) {
         entity.markDirty(flags);
+        this._refreshProjections(entity, flags);
       }
     }
   }
