@@ -1,4 +1,17 @@
-import { Entity, World, DirtyFlag, isDirty, filterEntitiesForRecipient, getDirtyFlagForComponent, BaseComponent } from '../../core';
+import {
+  Entity,
+  World,
+  DirtyFlag,
+  isDirty,
+  filterEntitiesForRecipient,
+  getComponentOwnership,
+  getDirtyFlagForComponent,
+  isComponentVisible,
+  BaseComponent,
+  ReadVisibility,
+  WhitelistChecker,
+  ComponentOwnership,
+} from '../../core';
 import { autoSerializeComponent, canAutoSerialize, SerializationRegistry } from '../../serialization';
 import {
   ChannelType,
@@ -11,6 +24,13 @@ import { MessageFactory } from '../messages/factory';
 import { WorldState, OperationBatch, NetworkOperation, NetworkOperationFactory } from '../messages/state';
 import { ServerChannel } from './Channel';
 import { VisibilityFilter } from '../visibility/SpatialVisibilityFilter';
+
+const pairKey = (entityId: string, componentType: string) => `${entityId}\0${componentType}`;
+
+function splitPair(key: string): [string, string] {
+  const cut = key.indexOf('\0');
+  return [key.slice(0, cut), key.slice(cut + 1)];
+}
 
 /**
  * Serialize a component to wire format
@@ -68,6 +88,12 @@ export class StateChannel implements ServerChannel<StatePayload, StatePayload> {
   /** Optional visibility filter for camera-based entity filtering */
   private _visibilityFilter: VisibilityFilter | null = null;
 
+  /** Decides WHITELIST reads. Without one, WHITELIST components reach no client. */
+  private _whitelistChecker: WhitelistChecker | null = null;
+
+  /** Per client, the `entityId\0componentType` WHITELIST pairs it was last sent. */
+  private _whitelistSeen = new Map<string, Set<string>>();
+
   constructor(world: World, messages: MessageFactory, config: StateChannelConfig = {}) {
     this.world = world;
     this.messages = messages;
@@ -100,6 +126,19 @@ export class StateChannel implements ServerChannel<StatePayload, StatePayload> {
    */
   setVisibilityFilter(filter: VisibilityFilter | null): void {
     this._visibilityFilter = filter;
+  }
+
+  /**
+   * Set the checker for WHITELIST components. A pair that becomes visible is sent whole on the next sync,
+   * and one that stops being visible is removed from that client.
+   */
+  setWhitelistChecker(checker: WhitelistChecker | null): void {
+    this._whitelistChecker = checker;
+    this._whitelistSeen.clear();
+  }
+
+  getWhitelistChecker(): WhitelistChecker | null {
+    return this._whitelistChecker;
   }
 
   /**
@@ -213,10 +252,14 @@ export class StateChannel implements ServerChannel<StatePayload, StatePayload> {
     let serializedEntities: SerializedEntity[];
 
     if (this.config.useOwnershipFiltering) {
-      const visibleComponentsMap = filterEntitiesForRecipient(entitiesMap, clientId);
+      const visibleComponentsMap = filterEntitiesForRecipient(entitiesMap, clientId, this._whitelistChecker ?? undefined);
       serializedEntities = this.serializeVisibleEntities(entitiesMap, visibleComponentsMap);
     } else {
       serializedEntities = this.serializeAllEntities(Array.from(entitiesMap.values()));
+    }
+
+    if (this._whitelistChecker) {
+      this._whitelistSeen.set(clientId, this.whitelistPairs(entitiesMap, clientId));
     }
 
     const message = WorldState.Builder.create()
@@ -244,7 +287,7 @@ export class StateChannel implements ServerChannel<StatePayload, StatePayload> {
     const hasComponentRemovals = this.pendingComponentRemovals.size > 0;
     const hasMoves = this.pendingMoves.size > 0;
 
-    if (dirtyEntities.length === 0 && !hasDeletes && !hasCreates && !hasComponentRemovals && !hasMoves) {
+    if (dirtyEntities.length === 0 && !hasDeletes && !hasCreates && !hasComponentRemovals && !hasMoves && !this._whitelistChecker) {
       return;
     }
 
@@ -337,7 +380,7 @@ export class StateChannel implements ServerChannel<StatePayload, StatePayload> {
       
       if (this.config.useOwnershipFiltering) {
         const entitiesMap = new Map([[entityId, entity]]);
-        const visibleComponentsMap = filterEntitiesForRecipient(entitiesMap, clientId);
+        const visibleComponentsMap = filterEntitiesForRecipient(entitiesMap, clientId, this._whitelistChecker ?? undefined);
         const visible = visibleComponentsMap.get(entityId) ?? [];
         visibleComponents = visible.map(c => serializeComponent(c));
       } else {
@@ -371,7 +414,7 @@ export class StateChannel implements ServerChannel<StatePayload, StatePayload> {
     
     let visibleComponentsMap: Map<string, BaseComponent[]>;
     if (this.config.useOwnershipFiltering) {
-      visibleComponentsMap = filterEntitiesForRecipient(entitiesMap, clientId);
+      visibleComponentsMap = filterEntitiesForRecipient(entitiesMap, clientId, this._whitelistChecker ?? undefined);
     } else {
       visibleComponentsMap = new Map();
       for (const [entityId, entity] of entitiesMap) {
@@ -379,6 +422,7 @@ export class StateChannel implements ServerChannel<StatePayload, StatePayload> {
       }
     }
 
+    const updated = new Set<string>();
     for (const [entityId, visibleComponents] of visibleComponentsMap) {
       // Skip if this entity was just created (already handled above)
       if (pendingCreates.has(entityId)) continue;
@@ -404,11 +448,64 @@ export class StateChannel implements ServerChannel<StatePayload, StatePayload> {
             serialized,
             tick
           ));
+          updated.add(pairKey(entityId, component.type));
         }
       }
     }
 
+    if (this._whitelistChecker && this.config.useOwnershipFiltering) {
+      this.diffWhitelist(clientId, operations, updated, pendingCreates, pendingDeletes, pendingComponentRemovals);
+    }
+
     return operations;
+  }
+
+  /** Every WHITELIST pair in `entities` the checker currently allows for `clientId`. */
+  private whitelistPairs(entities: Map<string, Entity>, clientId: string): Set<string> {
+    const pairs = new Set<string>();
+    const checker = this._whitelistChecker ?? undefined;
+    for (const [entityId, entity] of entities) {
+      for (const component of entity.components.values()) {
+        const componentClass = component.constructor as { name: string; ownership?: ComponentOwnership };
+        if (getComponentOwnership(entity, componentClass).read !== ReadVisibility.WHITELIST) continue;
+        if (!canAutoSerialize(component)) continue;
+        if (isComponentVisible(entity, componentClass, clientId, checker)) pairs.add(pairKey(entityId, component.type));
+      }
+    }
+    return pairs;
+  }
+
+  /** Adds whole components for pairs that came into view and removals for pairs that left it. */
+  private diffWhitelist(
+    clientId: string,
+    operations: NetworkOperation[],
+    updated: Set<string>,
+    pendingCreates: Map<string, PendingCreateData>,
+    pendingDeletes: Set<string>,
+    pendingComponentRemovals: Map<string, Set<string>>,
+  ): void {
+    let entities = new Map(this.getWorldEntities().map(e => [e.id, e]));
+    if (this._visibilityFilter) {
+      entities = this._visibilityFilter.filterEntitiesForClient(entities, clientId);
+    }
+    const current = this.whitelistPairs(entities, clientId);
+    const seen = this._whitelistSeen.get(clientId) ?? new Set<string>();
+    const tick = this.serverTick;
+    for (const key of current) {
+      if (seen.has(key) || updated.has(key)) continue;
+      const [entityId, componentType] = splitPair(key);
+      if (pendingCreates.has(entityId)) continue;
+      const component = entities.get(entityId)?.components.get(componentType);
+      if (component) operations.push(NetworkOperationFactory.setComponent(entityId, serializeComponent(component), tick));
+    }
+    for (const key of seen) {
+      if (current.has(key)) continue;
+      const [entityId, componentType] = splitPair(key);
+      if (pendingDeletes.has(entityId) || pendingComponentRemovals.get(entityId)?.has(componentType)) continue;
+      if (!this.world.getEntities().has(entityId)) continue;
+      operations.push(NetworkOperationFactory.removeComponent(entityId, componentType, tick));
+    }
+    this._whitelistSeen.set(clientId, current);
   }
 
   /**
@@ -573,7 +670,7 @@ export class StateChannel implements ServerChannel<StatePayload, StatePayload> {
     
     if (this.config.useOwnershipFiltering) {
       const entitiesMap = new Map([[entityId, entity]]);
-      const visibleComponentsMap = filterEntitiesForRecipient(entitiesMap, clientId);
+      const visibleComponentsMap = filterEntitiesForRecipient(entitiesMap, clientId, this._whitelistChecker ?? undefined);
       const visible = visibleComponentsMap.get(entityId) ?? [];
       visibleComponents = visible.map(c => serializeComponent(c));
     } else {
@@ -628,6 +725,7 @@ export class StateChannel implements ServerChannel<StatePayload, StatePayload> {
     useOwnershipFiltering = true;
     sendFullStateOnJoin = true;
     visibilityFilter: VisibilityFilter | null = null;
+    whitelistChecker: WhitelistChecker | null = null;
 
     static create(): InstanceType<typeof StateChannel.Builder> {
       return new StateChannel.Builder();
@@ -671,6 +769,14 @@ export class StateChannel implements ServerChannel<StatePayload, StatePayload> {
       return this;
     }
 
+    /**
+     * Set the checker that decides WHITELIST component reads.
+     */
+    withWhitelistChecker(checker: WhitelistChecker | null): this {
+      this.whitelistChecker = checker;
+      return this;
+    }
+
     build(): StateChannel {
       if (!this.world) {
         throw new Error('World is required for StateChannel');
@@ -687,6 +793,9 @@ export class StateChannel implements ServerChannel<StatePayload, StatePayload> {
       
       if (this.visibilityFilter) {
         channel.setVisibilityFilter(this.visibilityFilter);
+      }
+      if (this.whitelistChecker) {
+        channel.setWhitelistChecker(this.whitelistChecker);
       }
       
       return channel;
