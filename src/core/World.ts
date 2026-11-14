@@ -157,7 +157,11 @@ export class World extends ClassEventEmitter {
   }
 
   createScopeEntity(parent?: Entity): ScopeEntity {
-    const scope = new ScopeEntity(undefined, ['scope']);
+    return this.addScope(new ScopeEntity(undefined, ['scope']), parent);
+  }
+
+  /** Registers a constructed scope (a `ScopeEntity` subclass) under `parent`, default the root. */
+  addScope<T extends ScopeEntity>(scope: T, parent?: Entity): T {
     this._rootScope.registerEntity(scope, parent ?? this._rootScope);
     scope.bindRoot(this._rootScope);
     return scope;
