@@ -32,46 +32,37 @@ export class HierarchicalEntityWalk implements EntityWalk {
    * Get the next entity in the depth-first traversal
    */
   next(): EntityWalkResult {
-    // If stack is empty, we're done
-    if (this.stack.length === 0) {
-      return { entity: null, done: true };
-    }
-    
-    // Get the next entity from the stack
-    const entity = this.stack.pop()!;
-    this.visited.add(entity.id);
-    
-    // Push children onto the stack (in reverse order to maintain correct traversal)
-    const children = Array.from(entity.children.values());
-    for (let i = children.length - 1; i >= 0; i--) {
-      const child = children[i];
-      
-      // Skip already visited entities
-      if (!this.visited.has(child.id)) {
-        // If using dirty flags, skip traversing branches that don't match
-        if (this.dirtyFlags) {
-          if (this.dirtyFlags === DirtyFlag.ALWAYS || 
-              child.isDirty(this.dirtyFlags) || 
-              child.isChildDirty(this.dirtyFlags)) {
-            this.stack.push(child);
-          }
-        } else {
+    while (this.stack.length > 0) {
+      const entity = this.stack.pop()!;
+      this.visited.add(entity.id);
+
+      // Push children in reverse so they pop in order; skip branches with nothing matching
+      const children = Array.from(entity.children.values());
+      for (let i = children.length - 1; i >= 0; i--) {
+        const child = children[i];
+        if (!this.visited.has(child.id) && this.descendsInto(child)) {
           this.stack.push(child);
         }
       }
+
+      if (this.matches(entity)) {
+        return { entity, done: false };
+      }
     }
-    
-    // If we're using dirty flags and this entity doesn't match, skip it
-    if (this.dirtyFlags !== undefined && 
-        this.dirtyFlags !== DirtyFlag.ALWAYS && 
-        !entity.isDirty(this.dirtyFlags)) {
-      return this.next(); // Skip this entity and get the next one
-    }
-    
-    return {
-      entity: entity,
-      done: false
-    };
+    return { entity: null, done: true };
+  }
+
+  private get unfiltered(): boolean {
+    return this.dirtyFlags === undefined || this.dirtyFlags === DirtyFlag.ALWAYS;
+  }
+
+  private descendsInto(child: Entity): boolean {
+    return this.unfiltered || child.isDirty(this.dirtyFlags!) || child.isChildDirty(this.dirtyFlags!);
+  }
+
+  /** `DirtyFlag.NONE` matches nothing, so such a walk ends after the root. */
+  private matches(entity: Entity): boolean {
+    return this.unfiltered || entity.isDirty(this.dirtyFlags!);
   }
   
   /**

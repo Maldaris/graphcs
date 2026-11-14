@@ -180,6 +180,31 @@ describe('HierarchicalEntityWalk', () => {
       expect(visitedIds).to.deep.equal(['child2']);
     });
 
+    it('should match nothing with NONE', () => {
+      const walk = new HierarchicalEntityWalk(root, entityLookup, DirtyFlag.NONE);
+      expect(walk.next().done).to.be.true;
+    });
+
+    it('should skip a long run of descended but unmatched entities without recursing', () => {
+      const wide = Entity.Builder.create('wide').build();
+      const lookup = new Map([[wide.id, wide]]);
+      const dirty = Entity.Builder.create('dirty').buildWithParent(wide);
+      for (let i = 0; i < 50_000; i++) {
+        const child = Entity.Builder.create(`passthrough-${i}`).buildWithParent(wide);
+        child.clearDirty(DirtyFlag.ALL);
+        child.markChildDirty(DirtyFlag.POSITION);
+        lookup.set(child.id, child);
+      }
+      lookup.set(dirty.id, dirty);
+      wide.clearDirty(DirtyFlag.ALL);
+      dirty.clearDirty(DirtyFlag.ALL);
+      dirty.markDirty(DirtyFlag.POSITION);
+
+      const walk = new HierarchicalEntityWalk(wide, lookup, DirtyFlag.POSITION);
+      expect(walk.next().entity?.id).to.equal('dirty');
+      expect(walk.next().done).to.be.true;
+    });
+
     it('should traverse branches with child dirty flags', () => {
       // Clear all dirty flags first
       Array.from(entityLookup.values()).forEach(entity => {

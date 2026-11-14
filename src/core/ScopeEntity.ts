@@ -646,12 +646,13 @@ export class ScopeEntity extends Entity {
       system.onTickStart();
     }
 
-    const entityWalk = projection.getEntityWalk(entityLookup, system.dirtyFlags);
-
-    for (const result of entityWalk) {
-      const entity = result.entity;
-      if (entity && entity.getNearestScope().id === this.id) {
-        await system.execute(entity, dt / 1000, operationExecutor);
+    if (system.dirtyFlags !== DirtyFlag.NONE) {
+      const entityWalk = projection.getEntityWalk(entityLookup, system.dirtyFlags);
+      for (const result of entityWalk) {
+        const entity = result.entity;
+        if (entity && entity.getNearestScope().id === this.id) {
+          await system.execute(entity, dt / 1000, operationExecutor);
+        }
       }
     }
 

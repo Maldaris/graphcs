@@ -173,6 +173,15 @@ describe('SpiralSpatialWalk', () => {
       expect(entities.map(e => e.id)).to.not.include('physics');
     });
 
+    it('should skip a crowded cell of unmatched entities without recursing', () => {
+      for (let i = 0; i < 50_000; i++) createEntity(`clean-${i}`, 5, 5, 0, DirtyFlag.NONE);
+      createEntity('position', 5, 5, 0, DirtyFlag.POSITION);
+
+      const walk = new SpiralSpatialWalk({ x: 5, y: 5, z: 0 }, grid, entityLookup, cellSize, 0, DirtyFlag.POSITION);
+      expect(walk.next().entity?.id).to.equal('position');
+      expect(walk.next().done).to.be.true;
+    });
+
     it('should include all entities when no dirty flag specified', () => {
       const center: Coordinate3D = { x: 15, y: 15, z: 0 };
       

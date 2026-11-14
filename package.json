@@ -1,6 +1,6 @@
 {
   "name": "@maldaris/graphcs",
-  "version": "0.1.2",
+  "version": "0.3.0",
   "description": "Hierarchical entity graph component system with networking and serialization",
   "sideEffects": true,
   "main": "dist/index.js",

@@ -227,6 +227,35 @@ describe('World System Ticking', () => {
     });
   });
 
+  describe('NONE dirty flag', () => {
+    it('should never walk entities but still run afterExecute', async () => {
+      let executed = 0;
+      let after = 0;
+      class EventOnlySystem extends BaseSystem {
+        constructor() {
+          super('event-only', 0, SystemFrequency.EVERY_TICK, DirtyFlag.NONE);
+        }
+        async execute(): Promise<void> {
+          executed++;
+        }
+        async afterExecute(): Promise<void> {
+          after++;
+        }
+      }
+      const { world } = new World.Builder()
+        .withSystem(new EventOnlySystem())
+        .withEntity(entity => {
+          entity.markDirty(DirtyFlag.ALL);
+        })
+        .build();
+
+      await world.update(BASE_TICK_RATE * 3);
+
+      expect(executed).to.equal(0);
+      expect(after).to.equal(3);
+    });
+  });
+
   describe('Nested entity handling', () => {
     let world: World;
     let system: ISystem;

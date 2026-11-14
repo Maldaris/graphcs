@@ -63,22 +63,26 @@ export class SpiralSpatialWalk extends BaseSpatialWalk {
   }
 
   next(): EntityWalkResult {
-    // If we have entities in the current cell, return the next one
-    if (this.currentCellEntities) {
-      const entityResult = this.currentCellEntities.next();
-      if (!entityResult.done) {
-        const entity = this.entityLookup.get(entityResult.value);
-        if (entity && this.matchesDirtyFlags(entity)) {
-          return { entity, done: false };
-        }
-        // Entity doesn't match filters, continue to next entity in cell
-        return this.next();
-      }
-      // No more entities in current cell, move to next cell
-      this.currentCellEntities = null;
+    for (;;) {
+      const entity = this.nextInCell();
+      if (entity) return { entity, done: false };
+      if (!this.advanceCell()) return { entity: null, done: true };
     }
+  }
 
-    // Find the next cell with entities
+  /** The next matching entity in the current cell, or null once the cell is exhausted. */
+  private nextInCell(): Entity | null {
+    if (!this.currentCellEntities) return null;
+    for (let result = this.currentCellEntities.next(); !result.done; result = this.currentCellEntities.next()) {
+      const entity = this.entityLookup.get(result.value);
+      if (entity && this.matchesDirtyFlags(entity)) return entity;
+    }
+    this.currentCellEntities = null;
+    return null;
+  }
+
+  /** Moves to the next unvisited non-empty cell in the spiral; false when none are left. */
+  private advanceCell(): boolean {
     while (this.currentRadius <= this.maxRadius) {
       // If we've exhausted cells in current radius, move to next radius
       if (this.currentCellIndex >= this.cellsInCurrentRadius.length) {
@@ -101,13 +105,11 @@ export class SpiralSpatialWalk extends BaseSpatialWalk {
         const entities = this.getEntitiesInCell(cellKey);
         if (entities.size > 0) {
           this.currentCellEntities = entities.values();
-          return this.next(); // Get first entity from this cell
+          return true;
         }
       }
     }
-
-    // No more cells to visit
-    return { entity: null, done: true };
+    return false;
   }
 
   /**

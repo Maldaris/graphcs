@@ -4,6 +4,7 @@
  */
 export enum DirtyFlag {
   // Basic flags - use powers of 2 for bitwise operations
+  /** Matches nothing. A system filtered on it never walks entities: `execute` is skipped, `afterExecute` still runs. */
   NONE        = 0,          // 0000 0000 0000 0000
   POSITION    = 1 << 0,     // 0000 0000 0000 0001
   PHYSICS     = 1 << 1,     // 0000 0000 0000 0010
