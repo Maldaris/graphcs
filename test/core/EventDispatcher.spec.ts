@@ -6,7 +6,7 @@ import { SystemFrequency } from '../../src/core/SystemFrequency';
 import { BaseEvent, GameEvent } from '../../src/utils/EventTypes';
 import { DirtyFlag } from '../../src/core/DirtyFlag';
 import { Entity } from '../../src/core/Entity';
-import { OperationExecutor } from '../../src/core/SystemOperation';
+import { OperationExecutor, OperationFactory } from '../../src/core/SystemOperation';
 
 // ============================================
 // Test Events
@@ -41,6 +41,9 @@ class FinalEvent extends BaseEvent {
     super(sourceEntityId, false);
   }
 }
+
+@GameEvent({ immediate: true })
+class LifecycleEvent extends BaseEvent {}
 
 @GameEvent()
 class UnrelatedEvent extends BaseEvent {
@@ -442,5 +445,27 @@ describe('EventDispatcher', () => {
       expect(receivedBy).to.deep.equal(['Stopper']);
     });
   });
-});
 
+  describe('Immediate events', () => {
+    it('applies operations queued by every handler, not only the first', async () => {
+      const world = new World();
+      const doomed = new Entity('doomed');
+      world.registerEntity(doomed);
+      const handler = (name: string, priority: number, queue: (executor: OperationExecutor) => void) =>
+        new BaseSystem.Builder(name)
+          .withPriority(priority)
+          .withFrequency(SystemFrequency.EVERY_TICK)
+          .withDirtyFlag(DirtyFlag.NONE)
+          .withEventTypes([LifecycleEvent])
+          .withEventHandler(async (_event, executor) => queue(executor))
+          .build();
+      world.registerSystem(handler('first', 0, () => {}));
+      world.registerSystem(handler('second', 1, executor => executor.queueOperation(OperationFactory.deleteEntity('doomed'))));
+
+      world.dispatchEvent(new LifecycleEvent());
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(world.getEntity('doomed')).to.be.undefined;
+    });
+  });
+});

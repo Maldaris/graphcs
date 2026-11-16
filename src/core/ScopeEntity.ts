@@ -280,10 +280,11 @@ export class ScopeEntity extends Entity {
 
     if (metadata?.immediate) {
       const executor = this.getExecutor();
-      this._eventDispatcher.dispatchImmediate(event, executor);
-      executor.executeOperations().then((dirtyEntities) => {
-        this._markDirtyEntities(dirtyEntities);
-      });
+      this._eventDispatcher.dispatchImmediate(event, executor)
+        .then(() => executor.executeOperations())
+        .then((dirtyEntities) => {
+          this._markDirtyEntities(dirtyEntities);
+        });
     } else {
       this._eventDispatcher.enqueue(event);
     }
