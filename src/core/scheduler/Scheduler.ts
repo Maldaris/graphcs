@@ -6,11 +6,12 @@
  */
 
 import { TaskScheduler, TaskId } from './TaskScheduler';
-import { CoroutineRunner, EventDispatcher } from './CoroutineRunner';
+import { CoroutineRunner, EventDispatcher, type CoroutineSlot } from './CoroutineRunner';
 import { CoroutineCancelledEvent } from './events';
 import type { Coroutine, CoroutineContext } from './YieldInstruction';
 import type { CoroutineHandle, CoroutineId } from './CoroutineHandle';
 import type { BaseEvent } from '../../utils/EventTypes';
+import type { EntityId } from '../../utils/EntityId';
 
 /**
  * Configuration for the Scheduler.
@@ -152,6 +153,31 @@ export class Scheduler {
    */
   startCoroutine(coroutine: Coroutine, context: CoroutineContext): CoroutineHandle {
     return this.coroutineRunner.start(coroutine, context);
+  }
+
+  /**
+   * Start a coroutine that transforms `slot` on `owner`, replacing the one already in that slot.
+   *
+   * Removing the owner from the world cancels it.
+   *
+   * @example
+   * ```typescript
+   * scheduler.startFor(body.id, SkillStateComponent, prepare(body.id, skill, ms), { executor, runtime });
+   * scheduler.cancelFor(body.id, SkillStateComponent); // interrupted
+   * ```
+   */
+  startFor(owner: EntityId, slot: CoroutineSlot, coroutine: Coroutine, context: CoroutineContext): CoroutineHandle {
+    return this.coroutineRunner.startFor(owner, slot, coroutine, context);
+  }
+
+  /** Cancel `owner`'s coroutine in `slot`. Returns true if one was running. */
+  cancelFor(owner: EntityId, slot: CoroutineSlot): boolean {
+    return this.coroutineRunner.cancelFor(owner, slot);
+  }
+
+  /** Cancel every coroutine `owner` holds. Returns how many were running. */
+  cancelAllFor(owner: EntityId): number {
+    return this.coroutineRunner.cancelAllFor(owner);
   }
 
   /**

@@ -15,6 +15,7 @@ import { BaseEvent, GameEvent, type EventClass } from '@src/utils/EventTypes';
 import { StateChannel } from '@src/network/channels/StateChannel';
 import { MessageFactory } from '@src/network/messages/factory';
 import type { SerializedEntity } from '@src/core/ReplicatedWorld';
+import { waitMs, type Coroutine } from '@src/core/scheduler';
 
 @GameEvent()
 class PingEvent extends BaseEvent {}
@@ -61,6 +62,27 @@ describe('Child scopes as regions', () => {
     world = new World();
     a = world.addScope(new RegionScope('a'));
     b = world.addScope(new RegionScope('b'));
+  });
+
+  it('cancels coroutines an entity owns in any scope when the entity is removed', async () => {
+    const mover = body(world, a, 'mover');
+    const log: string[] = [];
+    function* hold(label: string): Coroutine {
+      try {
+        yield waitMs(1000);
+        log.push(label);
+      } finally {
+        log.push(`${label}:end`);
+      }
+    }
+    const ctx = { executor: world.getExecutor(), runtime: 0 };
+    a.getScheduler().startFor(mover.id, PositionComponent, hold('in-a'), ctx);
+    world.getRootScope().getScheduler().startFor(mover.id, PositionComponent, hold('in-root'), ctx);
+
+    world.removeEntity(mover.id);
+    await world.update(TICK);
+    expect(log).to.have.members(['in-a:end', 'in-root:end']);
+    expect(a.getScheduler().activeCoroutines).to.equal(0);
   });
 
   it('registers subclass scopes as child scopes of the root', () => {

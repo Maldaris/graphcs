@@ -28,7 +28,7 @@
 export type { CoroutineId, CoroutineHandle } from './CoroutineHandle';
 export type { TaskId } from './TaskScheduler';
 export type { SchedulerConfig } from './Scheduler';
-export type { EventDispatcher as SchedulerEventDispatcher } from './CoroutineRunner';
+export type { EventDispatcher as SchedulerEventDispatcher, CoroutineSlot } from './CoroutineRunner';
 
 // Yield instructions and coroutine context
 export type {

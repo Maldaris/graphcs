@@ -14,6 +14,10 @@ import {
 import type { Coroutine, CoroutineContext } from '../../src/core/scheduler';
 import type { BaseEvent } from '../../src/utils/EventTypes';
 import type { OperationExecutor } from '../../src/core/SystemOperation';
+import { BaseComponent } from '../../src/core/Component';
+
+class ChargeComponent extends BaseComponent {}
+class CraftComponent extends BaseComponent {}
 
 // Mock executor for tests
 function createMockContext(runtime: number): CoroutineContext {
@@ -421,6 +425,80 @@ describe('CoroutineRunner', () => {
       expect(finallyCalled).to.include('a');
       expect(finallyCalled).to.include('b');
       expect(runner.activeCount).to.equal(0);
+    });
+  });
+
+  describe('owned slots', () => {
+    function* step(log: string[], label: string, ms: number): Coroutine {
+      try {
+        yield waitMs(ms);
+        log.push(label);
+      } finally {
+        log.push(`${label}:end`);
+      }
+    }
+
+    it('replaces the coroutine already in the slot', () => {
+      const log: string[] = [];
+      const first = runner.startFor('body', ChargeComponent, step(log, 'first', 100), createMockContext(runtime));
+      const second = runner.startFor('body', ChargeComponent, step(log, 'second', 100), createMockContext(runtime));
+      expect(first.isRunning).to.be.false;
+      expect(second.isRunning).to.be.true;
+
+      runtime = 100;
+      runner.tick(createMockContext(runtime));
+      expect(log).to.deep.equal(['first:end', 'second', 'second:end']);
+      expect(runner.activeCount).to.equal(0);
+    });
+
+    it('keeps slots apart by owner and by component class', () => {
+      const log: string[] = [];
+      runner.startFor('a', ChargeComponent, step(log, 'a-charge', 100), createMockContext(runtime));
+      runner.startFor('a', CraftComponent, step(log, 'a-craft', 100), createMockContext(runtime));
+      runner.startFor('b', ChargeComponent, step(log, 'b-charge', 100), createMockContext(runtime));
+
+      expect(runner.cancelFor('a', ChargeComponent)).to.be.true;
+      expect(runner.cancelFor('a', ChargeComponent)).to.be.false;
+      runtime = 100;
+      runner.tick(createMockContext(runtime));
+      expect(log).to.have.members(['a-charge:end', 'a-craft', 'a-craft:end', 'b-charge', 'b-charge:end']);
+    });
+
+    it('cancels everything an owner holds, without resuming it', () => {
+      const log: string[] = [];
+      runner.startFor('a', ChargeComponent, step(log, 'charge', 100), createMockContext(runtime));
+      runner.startFor('a', CraftComponent, step(log, 'craft', 100), createMockContext(runtime));
+
+      expect(runner.cancelAllFor('a')).to.equal(2);
+      expect(runner.cancelAllFor('a')).to.equal(0);
+      runtime = 100;
+      runner.tick(createMockContext(runtime));
+      expect(log).to.have.members(['charge:end', 'craft:end']);
+      expect(runner.activeCount).to.equal(0);
+    });
+
+    it('frees the slot when the coroutine finishes, so a later cancel is a no-op', () => {
+      const log: string[] = [];
+      runner.startFor('a', ChargeComponent, step(log, 'charge', 100), createMockContext(runtime));
+      runtime = 100;
+      runner.tick(createMockContext(runtime));
+      expect(runner.cancelFor('a', ChargeComponent)).to.be.false;
+    });
+
+    it('lets a finishing coroutine start its successor in the same slot, first resumed next tick', () => {
+      const log: string[] = [];
+      function* chain(ctx0: CoroutineContext): Coroutine {
+        yield waitMs(100);
+        log.push('loaded');
+        runner.startFor('a', ChargeComponent, step(log, 'process', 0), ctx0);
+      }
+      runner.startFor('a', ChargeComponent, chain(createMockContext(runtime)), createMockContext(runtime));
+      runtime = 100;
+      runner.tick(createMockContext(runtime));
+      expect(log).to.deep.equal(['loaded']);
+      runner.tick(createMockContext(runtime));
+      expect(log).to.deep.equal(['loaded', 'process', 'process:end']);
+      expect(runner.cancelFor('a', ChargeComponent)).to.be.false;
     });
   });
 });

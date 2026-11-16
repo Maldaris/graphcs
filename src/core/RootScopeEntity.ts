@@ -142,8 +142,17 @@ export class RootScopeEntity extends ScopeEntity implements EntityLifecycleManag
     }
 
     this._entities.delete(entityId);
+    this._cancelOwnedCoroutines(entityId, this);
     this._lifecycleEmitter?.emit(EntityRemovedEvent, entityId, entity);
     return entity;
+  }
+
+  /** An entity can own coroutines in any scope it has passed through. */
+  private _cancelOwnedCoroutines(entityId: EntityId, scope: ScopeEntity): void {
+    scope.getScheduler().cancelAllFor(entityId);
+    for (const child of scope.getChildScopes()) {
+      this._cancelOwnedCoroutines(entityId, child);
+    }
   }
 
   moveEntity(entityId: EntityId, newParentId: EntityId): boolean {

@@ -9,6 +9,15 @@ import type { Coroutine, YieldInstruction, CoroutineContext } from './YieldInstr
 import type { CoroutineId, CoroutineHandle } from './CoroutineHandle';
 import { CoroutineCancelledEvent, CoroutineCompletedEvent } from './events';
 import type { BaseEvent } from '../../utils/EventTypes';
+import type { EntityId } from '../../utils/EntityId';
+import type { BaseComponent } from '../Component';
+
+/**
+ * The component class an entity-owned coroutine transforms. An entity holds at most one coroutine per slot.
+ */
+export type CoroutineSlot = { readonly name: string; readonly prototype: BaseComponent };
+
+type SlotKey = { readonly owner: EntityId; readonly slot: CoroutineSlot };
 
 /**
  * Internal state for an active coroutine.
@@ -20,6 +29,7 @@ type ActiveCoroutine = {
   resumeAtMs?: number;
   ticksRemaining?: number;
   cancelled: boolean;
+  slot?: SlotKey;
 };
 
 /**
@@ -59,6 +69,7 @@ export type EventDispatcher = (event: BaseEvent) => void;
  */
 export class CoroutineRunner {
   private coroutines: Map<CoroutineId, ActiveCoroutine> = new Map();
+  private slots: Map<EntityId, Map<CoroutineSlot, CoroutineId>> = new Map();
   private nextCoroutineId = 0;
 
   /**
@@ -85,22 +96,54 @@ export class CoroutineRunner {
    * @returns Handle for cancellation and status queries
    */
   start(coroutine: Coroutine, context: CoroutineContext): CoroutineHandle {
+    return this.launch(coroutine, context, undefined);
+  }
+
+  /**
+   * Start a coroutine owned by `owner` in `slot`, cancelling the one already there.
+   * Owned coroutines are cancelled by `cancelFor` and `cancelAllFor`.
+   */
+  startFor(owner: EntityId, slot: CoroutineSlot, coroutine: Coroutine, context: CoroutineContext): CoroutineHandle {
+    this.cancelFor(owner, slot);
+    return this.launch(coroutine, context, { owner, slot });
+  }
+
+  /** Cancel `owner`'s coroutine in `slot`. Returns true if one was running. */
+  cancelFor(owner: EntityId, slot: CoroutineSlot): boolean {
+    const id = this.slots.get(owner)?.get(slot);
+    return id !== undefined && this.cancelNow(id);
+  }
+
+  /** Cancel every coroutine `owner` holds. Returns how many were running. */
+  cancelAllFor(owner: EntityId): number {
+    const owned = this.slots.get(owner);
+    if (!owned) return 0;
+    let cancelled = 0;
+    for (const id of [...owned.values()]) {
+      if (this.cancelNow(id)) cancelled++;
+    }
+    return cancelled;
+  }
+
+  private launch(coroutine: Coroutine, context: CoroutineContext, slot: SlotKey | undefined): CoroutineHandle {
     const id = this.generateId();
     const active: ActiveCoroutine = {
       id,
       generator: coroutine,
       currentYield: null,
       cancelled: false,
+      slot,
     };
 
     this.coroutines.set(id, active);
+    if (slot) this.claimSlot(slot, id);
 
     // Run until first yield, passing initial context
     this.advanceCoroutine(active, context);
 
     // If generator completed immediately, remove it
-    if (active.currentYield === null) {
-      this.coroutines.delete(id);
+    if (active.currentYield === null && this.coroutines.get(id) === active) {
+      this.remove(active);
       if (this.emitCompletionEvents) {
         this.dispatchEvent(new CoroutineCompletedEvent(id, false));
       }
@@ -140,6 +183,41 @@ export class CoroutineRunner {
   }
 
   /**
+   * Cancel synchronously: the coroutine never resumes and its slot is free for a replacement this tick.
+   * Its `finally` blocks run when the next tick removes it.
+   */
+  private cancelNow(coroutineId: CoroutineId): boolean {
+    const active = this.coroutines.get(coroutineId);
+    if (!active || active.cancelled) return false;
+    active.cancelled = true;
+    this.releaseSlot(active);
+    return true;
+  }
+
+  private claimSlot(key: SlotKey, id: CoroutineId): void {
+    let owned = this.slots.get(key.owner);
+    if (!owned) {
+      owned = new Map();
+      this.slots.set(key.owner, owned);
+    }
+    owned.set(key.slot, id);
+  }
+
+  private releaseSlot(active: ActiveCoroutine): void {
+    const key = active.slot;
+    if (!key) return;
+    const owned = this.slots.get(key.owner);
+    if (owned?.get(key.slot) !== active.id) return;
+    owned.delete(key.slot);
+    if (owned.size === 0) this.slots.delete(key.owner);
+  }
+
+  private remove(active: ActiveCoroutine): void {
+    this.releaseSlot(active);
+    if (this.coroutines.get(active.id) === active) this.coroutines.delete(active.id);
+  }
+
+  /**
    * Resume ready coroutines and clean up cancelled/completed ones.
    * 
    * Called each tick by the Scheduler with the current context.
@@ -154,14 +232,14 @@ export class CoroutineRunner {
       }
     }
 
-    // Process coroutines
-    const toRemove: CoroutineId[] = [];
+    // Process coroutines; ones started during this pass first run next tick
+    const toRemove: ActiveCoroutine[] = [];
 
-    for (const [id, active] of this.coroutines) {
+    for (const active of [...this.coroutines.values()]) {
       // Handle cancellation
       if (active.cancelled) {
         this.cleanupCoroutine(active, true);
-        toRemove.push(id);
+        toRemove.push(active);
         continue;
       }
 
@@ -171,17 +249,17 @@ export class CoroutineRunner {
 
         // If generator completed, mark for removal
         if (active.currentYield === null) {
-          toRemove.push(id);
+          toRemove.push(active);
           if (this.emitCompletionEvents) {
-            this.dispatchEvent(new CoroutineCompletedEvent(id, false));
+            this.dispatchEvent(new CoroutineCompletedEvent(active.id, false));
           }
         }
       }
     }
 
     // Remove completed/cancelled coroutines
-    for (const id of toRemove) {
-      this.coroutines.delete(id);
+    for (const active of toRemove) {
+      this.remove(active);
     }
   }
 
@@ -212,6 +290,7 @@ export class CoroutineRunner {
       }
     }
     this.coroutines.clear();
+    this.slots.clear();
   }
 
   /**
