@@ -192,5 +192,33 @@ describe('ReplicatedWorld Slot Handling', () => {
       expect(player!.getChildInSlot('leftHand')).to.equal(item);
     });
   });
+
+  describe('create_entity for an entity the client already has', () => {
+    it('takes the newer components, parent and slots from the create', () => {
+      const world = new ReplicatedWorld();
+      world.applyWorldState([
+        { id: 'player-1', parentId: null, components: { TestItemComponent: { type: 'TestItemComponent', name: 'player' } }, registeredSlots: ['leftHand'] },
+        { id: 'item-1', parentId: null, components: { TestItemComponent: { type: 'TestItemComponent', name: 'stale' } } },
+      ]);
+      const item = world.getEntity('item-1')!;
+      item.clearDirty(DirtyFlag.ALL);
+
+      world.applyOperations([{
+        op: 'create_entity',
+        entityId: 'item-1',
+        parentId: 'player-1',
+        slotId: 'leftHand',
+        components: [{ type: 'TestItemComponent', name: 'fresh' }],
+        registeredSlots: ['pocket'],
+        serverTick: 2,
+      }]);
+
+      expect(world.getEntity('item-1')).to.equal(item);
+      expect(item.getComponent(TestItemComponent)!.name).to.equal('fresh');
+      expect(item.isDirty(DirtyFlag.CONTENTS)).to.be.true;
+      expect(item.hasSlot('pocket')).to.be.true;
+      expect(world.getEntity('player-1')!.getChildInSlot('leftHand')).to.equal(item);
+    });
+  });
 });
 

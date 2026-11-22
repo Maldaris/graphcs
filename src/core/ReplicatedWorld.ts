@@ -569,9 +569,9 @@ export class ReplicatedWorld extends World {
     // Clear any pending resync request for this entity
     this._pendingResyncs.delete(op.entityId);
     
-    // Check if entity already exists
+    // A create can follow a WorldState that already held the entity; it carries the newer state.
     if (this._getEntitiesMap().has(op.entityId)) {
-      console.warn(`[ReplicatedWorld] Entity ${op.entityId} already exists, skipping create`);
+      this.refreshEntity(op);
       return;
     }
 
@@ -619,6 +619,26 @@ export class ReplicatedWorld extends World {
     
     // Mark as needing render command generation
     entity.markDirty(DirtyFlag.APPEARANCE);
+  }
+
+  /** Components the create omits are kept: ownership filtering can leave out ones the client was sent before. */
+  private refreshEntity(op: {
+    entityId: string;
+    parentId: string | null;
+    slotId?: string | null;
+    components: SerializedComponent[];
+    registeredSlots?: string[];
+  }): void {
+    const entity = this._getEntitiesMap().get(op.entityId)!;
+    for (const component of op.components) this.applySetComponent({ entityId: op.entityId, component });
+    for (const slotId of op.registeredSlots ?? []) {
+      if (!entity.hasSlot(slotId)) entity.registerSlot(slotId);
+    }
+    const parent = op.parentId ? this._getEntitiesMap().get(op.parentId) : this._getRoot();
+    const slotId = op.slotId ?? null;
+    if (parent && (entity.parent !== parent || (entity.parent.getSlotForChild(entity) ?? null) !== slotId)) {
+      this.applyMoveEntity({ entityId: op.entityId, newParentId: op.parentId, slotId });
+    }
   }
 
   private applyDeleteEntity(op: { entityId: string }): void {
